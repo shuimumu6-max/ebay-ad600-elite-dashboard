@@ -1503,16 +1503,16 @@
         const ir = impRank.get(row.itemId);
         const cr = clickRank.get(row.itemId);
         const d = ir - cr;
-        const advice = d >= 3
+        const advice = d >= 2
           ? `<span class="badge blue">可拉曝光</span> <small>点击排名比曝光好 ${fmt(d)} 位</small>`
-          : d <= -3
+          : d <= -2
             ? `<span class="badge amber">优化点击率</span> <small>曝光排名比点击好 ${fmt(-d)} 位</small>`
             : `<span class="badge">均衡</span> <small>名次差 ${d > 0 ? '+' : ''}${fmt(d)}</small>`;
         const pvCell = `${fmt(row.ebayViews)}${row.pvFix ? ` <span class="badge amber" title="PV 已修正：报告站内PV ${fmt(row.pvFix.reported)} ＜ 自然 ${fmt(row.pvFix.natural)} + PLG点击 ${fmt(row.pvFix.plgClicks)} + PLP点击 ${fmt(row.pvFix.plpClicks)} = ${fmt(row.pvFix.components)}，此处按组件合计显示（+${fmt(row.pvFix.delta)}）">已修正</span>` : ''}`;
         return `<tr><td>${fmt(ir)}</td><td><a href="${esc(row.link)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(row.itemId)}</a></td><td class="item-title" title="${esc(row.title)}">${esc(row.title)}</td><td>${fmt(row.totalImpressions)}</td><td>${pvCell}</td><td>${fmt(cr)}</td><td>${d > 0 ? '+' : ''}${fmt(d)}</td><td>${pct(row.totalCtr)}</td><td>${pct(row.totalConversion)}</td><td style="white-space:normal;min-width:160px">${advice}</td></tr>`;
       }).join('');
       return `<div class="table-wrap"><table class="sticky-first"><thead><tr><th>曝光排名</th><th>Item ID</th><th>标题</th><th>总曝光</th><th>站内PV（点击）</th><th>点击排名</th><th>名次差</th><th>点击率 CTR</th><th>转化率</th><th>诊断</th></tr></thead><tbody>${body}</tbody></table></div>
-        <p class="snapshot-note" style="margin-top:12px;margin-bottom:0">共 ${fmt(list.length)} 条，按总曝光降序${list.length > SHOW ? `（显示前 ${SHOW}）` : ''}。名次差 = 曝光排名 − 点击排名：<strong>正数</strong>＝点击排名比曝光好 → 可尝试拉曝光；<strong>负数</strong>（≤ −3）＝曝光不少但点击偏弱 → 优先优化点击率。</p>`;
+        <p class="snapshot-note" style="margin-top:12px;margin-bottom:0">共 ${fmt(list.length)} 条，按总曝光降序${list.length > SHOW ? `（显示前 ${SHOW}）` : ''}。名次差 = 曝光排名 − 点击排名：<strong>正数</strong>＝点击排名比曝光好 → 可尝试拉曝光；<strong>负数</strong>（≤ −2）＝曝光不少但点击偏弱 → 优先优化点击率。</p>`;
     }
 
     function itemSummaryTable(rows) {
