@@ -1163,6 +1163,16 @@
         const plp = plpMap.get(itemId);
         const ebayViews = traffic ? traffic.promotedEbayViews + traffic.organicEbayViews : 0;
         const externalViews = traffic ? traffic.promotedExternalViews + traffic.organicExternalViews : 0;
+        // PV 一致性修正（2026-11-30 用户要求）：站内PV 应当 ≥ 自然站内PV + PLG点击 + PLP点击
+        // （同一口径下的恒等式：PV = 自然点击 + PLG点击 + PLP点击）。
+        // 实测会有少数 Item 违反（原店 3%、最多差 6 次点击；新店 1%）——报告口径/时点差异导致。
+        // 处理：按组件合计**上调**（站内PV 与 总PV 同步 +差额），并在行上记 pvFix → 页面打「已修正」标 +
+        // 页面级提示列明涉及哪些 Item。绝不静默改数：原始报告值留在 tooltip 里。
+        const pvComponents = traffic ? (traffic.organicEbayViews || 0) + (plg?.adClicks || 0) + (plp?.clicks || 0) : 0;
+        const pvFix = traffic && ebayViews < pvComponents
+          ? { reported: ebayViews, natural: traffic.organicEbayViews || 0, plgClicks: plg?.adClicks || 0, plpClicks: plp?.clicks || 0, components: pvComponents, delta: pvComponents - ebayViews }
+          : null;
+        const ebayViewsFixed = pvFix ? pvComponents : ebayViews;
         // 促销活动查表：两个来源合一 —— ① 本地看板：/shop/<id>/promotions.json（promotionsByItem）
         // ② 线上看板：构建端已把 promo* 并进 bundle.activeListings.items → activeMap。多活动时优先「进行中」。
         const promoOfItem = id => {
@@ -1213,8 +1223,8 @@
           totalImpressions: traffic?.totalImpressions || 0,
           top20Change: traffic?.top20Change ?? null,
           nonSearchChange: traffic?.nonSearchChange ?? null,
-          ebayViews, externalViews,
-          totalPageViews: traffic?.totalPageViews || 0,
+          ebayViews: ebayViewsFixed, ebayViewsReported: ebayViews, pvFix, externalViews,
+          totalPageViews: (traffic?.totalPageViews || 0) + (pvFix ? pvFix.delta : 0),
           pvAudit: (() => {
             if (!traffic) return '缺Traffic';
             const check = selection.comparisons?.get(itemId);
@@ -1224,8 +1234,8 @@
             return check.difference === 0 ? '日报与累计一致' : `日报${check.dailyPV} / 累计${check.cumulativePV}，差额${check.difference > 0 ? '+' : ''}${check.difference}${swapTag}`;
           })(),
           quantitySold: traffic?.quantitySold || 0,
-          totalCtr: traffic ? ebayViews / traffic.totalImpressions || 0 : 0,
-          totalConversion: traffic ? traffic.quantitySold / traffic.totalPageViews || 0 : 0,
+          totalCtr: traffic ? ebayViewsFixed / traffic.totalImpressions || 0 : 0,
+          totalConversion: traffic ? traffic.quantitySold / ((traffic.totalPageViews || 0) + (pvFix ? pvFix.delta : 0)) || 0 : 0,
           price: latestPrice.get(itemId)?.price || plg?.price || 0, plgTotalSold: plg?.totalSold || 0,
           adImpressions: plg?.adImpressions || 0, adClicks: plg?.adClicks || 0, adSold: plg?.adSold || 0,
           adCtr: plg ? plg.adClicks / plg.adImpressions || 0 : 0,
@@ -1314,6 +1324,15 @@
       </div>`;
     }
 
+    // PV 修正汇总（2026-11-30）：哪些 Item 的站内PV 小于「自然站内PV + PLG点击 + PLP点击」、各补了多少。
+    function pvFixNote(rows) {
+      const fixed = rows.filter(row => row.pvFix);
+      if (!fixed.length) return '';
+      const total = fixed.reduce((n, row) => n + row.pvFix.delta, 0);
+      const top = [...fixed].sort((a, b) => b.pvFix.delta - a.pvFix.delta).slice(0, 5)
+        .map(row => `Item ${row.itemId}（报告 ${fmt(row.pvFix.reported)} → 修正 ${fmt(row.pvFix.components)}，+${fmt(row.pvFix.delta)}）`).join('；');
+      return `PV 已修正 ${fmt(fixed.length)} 个 Item（合计 +${fmt(total)}）：这些 Item 的站内PV 小于「自然站内PV + PLG点击 + PLP点击」，按组件合计上调（悬停「已修正」标可看明细）。${top}${fixed.length > 5 ? ` 等 ${fmt(fixed.length)} 个` : ''}。`;
+    }
     function salesReconciliationNote(rows) {
       const differences = rows.filter(row => row.salesMismatch);
       if (!differences.length) return '';
@@ -1335,6 +1354,7 @@
       const sold = sum(rows, 'quantitySold');
       const totalViews = sum(rows, 'totalPageViews');
       const hasTraffic = rows.some(row => row.hasTraffic);
+      const itemsWithTraffic = rows.filter(row => row.hasTraffic).length;
       const adSales = sum(rows, 'adSales');
       const adFees = sum(rows, 'adFees');
       const plpSales = sum(rows, 'plpSales');
@@ -1347,21 +1367,20 @@
         <details class="note-details"><summary>统计口径与数据说明（点击展开）</summary><div>统计范围：${rangeText(ui.start, ui.end)}；Traffic：${trafficRange}；PLG：${rangeText(plgStart, plgEnd)}；PLP：${rangeText(plpStart, plpEnd)}。${esc(trafficSelection().note)}</div></details>
         ${rows.some(row => row.salesMismatch) ? `<div class="snapshot-note">${esc(salesReconciliationNote(rows))}</div>` : ''}
         <section class="metrics metrics-9">
-          ${metric('链接总曝光', hasTraffic ? fmt(impressions) : '—', `${fmt(rows.filter(row => row.hasTraffic).length)} 个 Item 有 Traffic`)}
+          ${metric('链接总曝光', hasTraffic ? fmt(impressions) : '—', `${fmt(itemsWithTraffic)} 个 Item 有 Traffic`)}
+          ${metric('链接平均曝光', hasTraffic ? fmt(impressions / (itemsWithTraffic || 1)) : '—', `总曝光 ÷ ${fmt(itemsWithTraffic)} 个有 Traffic 的 Item`)}
           ${metric('总PV（Total page views）', hasTraffic ? fmt(totalViews) : '—', '站内 + 站外全部访问')}
           ${metric('站内PV（eBay）', hasTraffic ? fmt(ebayViews) : '—', '站内广告 + 站内自然')}
           ${metric('站外PV（External）', hasTraffic ? fmt(externalViews) : '—', '站外广告 + 站外自然')}
           ${metric('销量（Traffic）', hasTraffic ? fmt(sold) : '—', hasTraffic ? `Traffic转化率 ${pct(sold / totalViews || 0)}${rows.some(row => row.salesMismatch) ? '；存在销量差异，待核对' : ''}` : '当前区间缺少 Traffic')}
+          ${metric('整体转化率', hasTraffic ? pct(sold / totalViews || 0) : '—', '销量（Traffic）÷ 总PV（PV 已按「自然+PLG+PLP」修正）')}
           ${metric('链接总 CTR', hasTraffic ? pct(ebayViews / impressions || 0) : '—', 'eBay Page views ÷ 总曝光')}
           ${metric('广告销售额', money(adSales + plpSales), `PLG ${money(adSales)} + PLP ${money(plpSales)}`)}
           ${metric('总广告费', money(adFees + plpFees), `PLG ${money(adFees)} + PLP ${money(plpFees)}`)}
           ${metric('综合 ROAS', fmt((adSales + plpSales) / (adFees + plpFees) || 0, 2), '广告销售额 ÷ 总广告费')}
         </section>
         ${weeklyCompare()}
-        <section class="dashboard-grid">
-          <div class="panel"><div class="panel-head"><h3>Item 总曝光排名</h3><small>Traffic 整体表现</small></div><div id="itemChart" class="chart"></div></div>
-          <div class="panel"><div class="panel-head"><h3>Item eBay PV 排名</h3><small>Traffic 站内 Page views</small></div><div id="ebayPvChart" class="chart"></div></div>
-        </section>
+        <section class="panel"><div class="panel-head"><h3>Item 曝光 / 点击 排名对照</h3><small>按总曝光降序 ｜ 名次差 = 曝光排名 − 点击排名</small></div>${rankTable(tableRows)}</section>
         <section class="dashboard-grid">
           <div class="panel"><div class="panel-head"><h3>流量与广告曝光对比</h3><small>统一查看 Traffic、自然、PLG、PLP</small></div><div id="channelChart" class="chart"></div></div>
           <div class="panel"><div class="panel-head"><h3>每日流量与广告互动趋势</h3><small>eBay PV 与广告点击按日对比</small></div><div id="trendChart" class="chart"></div></div>
@@ -1466,6 +1485,34 @@
       return `<section class="panel"><div class="panel-head"><h3>周度对比</h3>
           <span class="actions"><small style="margin-right:8px">自然周（周一~周日）逐周合计；口径与经营看板一致，跟随产品／日期筛选</small><span class="field"><select class="input" id="weekCountSelect" style="width:auto">${options.map(([value, label]) => `<option value="${value}" ${weekCount === value ? 'selected' : ''}>${label}</option>`).join('')}</select></span></span></div>
         <div class="table-wrap"><table><thead><tr><th class="t-text">对比指标</th>${head}</tr></thead><tbody>${body}</tbody></table></div></section>`;
+    }
+
+    // Item 曝光 / 点击 排名对照（2026-11-30 用户要求：把「Item 总曝光排名」「Item eBay PV 排名」两张柱状图
+    // 换成名次对照表 —— 柱子只能看大小，名次并排才能一眼看出该做什么动作：
+    //   · 点击排名比曝光排名明显靠前（名次差为正）→ 点击率好、曝光不够 → **可以尝试拉曝光**
+    //   · 曝光排名比点击排名明显靠前（名次差为负）→ 曝光有了但点击跟不上 → **优先优化点击率**（主图/标题/价格）
+    // 名次差 = 曝光排名 − 点击排名。只列有 Traffic 且总曝光 > 0 的 Item。
+    function rankTable(rows) {
+      const list = rows.filter(row => row.hasTraffic && row.totalImpressions > 0);
+      if (!list.length) return '<div class="panel empty">当前区间没有可排名的 Item（需要 Traffic 且总曝光 &gt; 0）。</div>';
+      const byImp = [...list].sort((a, b) => b.totalImpressions - a.totalImpressions);
+      const impRank = new Map(byImp.map((row, i) => [row.itemId, i + 1]));
+      const clickRank = new Map([...list].sort((a, b) => b.ebayViews - a.ebayViews).map((row, i) => [row.itemId, i + 1]));
+      const SHOW = 50;
+      const body = byImp.slice(0, SHOW).map(row => {
+        const ir = impRank.get(row.itemId);
+        const cr = clickRank.get(row.itemId);
+        const d = ir - cr;
+        const advice = d >= 3
+          ? `<span class="badge blue">可拉曝光</span> <small>点击排名比曝光好 ${fmt(d)} 位</small>`
+          : d <= -3
+            ? `<span class="badge amber">优化点击率</span> <small>曝光排名比点击好 ${fmt(-d)} 位</small>`
+            : `<span class="badge">均衡</span> <small>名次差 ${d > 0 ? '+' : ''}${fmt(d)}</small>`;
+        const pvCell = `${fmt(row.ebayViews)}${row.pvFix ? ` <span class="badge amber" title="PV 已修正：报告站内PV ${fmt(row.pvFix.reported)} ＜ 自然 ${fmt(row.pvFix.natural)} + PLG点击 ${fmt(row.pvFix.plgClicks)} + PLP点击 ${fmt(row.pvFix.plpClicks)} = ${fmt(row.pvFix.components)}，此处按组件合计显示（+${fmt(row.pvFix.delta)}）">已修正</span>` : ''}`;
+        return `<tr><td>${fmt(ir)}</td><td><a href="${esc(row.link)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(row.itemId)}</a></td><td class="item-title" title="${esc(row.title)}">${esc(row.title)}</td><td>${fmt(row.totalImpressions)}</td><td>${pvCell}</td><td>${fmt(cr)}</td><td>${d > 0 ? '+' : ''}${fmt(d)}</td><td>${pct(row.totalCtr)}</td><td>${pct(row.totalConversion)}</td><td style="white-space:normal;min-width:160px">${advice}</td></tr>`;
+      }).join('');
+      return `<div class="table-wrap"><table class="sticky-first"><thead><tr><th>曝光排名</th><th>Item ID</th><th>标题</th><th>总曝光</th><th>站内PV（点击）</th><th>点击排名</th><th>名次差</th><th>点击率 CTR</th><th>转化率</th><th>诊断</th></tr></thead><tbody>${body}</tbody></table></div>
+        <p class="snapshot-note" style="margin-top:12px;margin-bottom:0">共 ${fmt(list.length)} 条，按总曝光降序${list.length > SHOW ? `（显示前 ${SHOW}）` : ''}。名次差 = 曝光排名 − 点击排名：<strong>正数</strong>＝点击排名比曝光好 → 可尝试拉曝光；<strong>负数</strong>（≤ −3）＝曝光不少但点击偏弱 → 优先优化点击率。</p>`;
     }
 
     function itemSummaryTable(rows) {
@@ -2352,34 +2399,12 @@
     function renderCharts() {
       charts.forEach(chart => chart.dispose());
       charts = [];
-      const itemEl = document.getElementById('itemChart');
-      const ebayPvEl = document.getElementById('ebayPvChart');
+      // 2026-11-30：「Item 总曝光排名 / Item eBay PV 排名」两张柱状图已按用户要求换成上方的
+      // 「Item 曝光 / 点击 排名对照」表（名次并排更能指导动作），这里只留后面两张图。
       const channelEl = document.getElementById('channelChart');
       const trendEl = document.getElementById('trendChart');
-      if (!itemEl || !ebayPvEl || !channelEl || !trendEl) return;
+      if (!channelEl || !trendEl) return;
       const rows = itemPerformance();
-      const top = rows.filter(row => row.hasTraffic).slice(0, 12).reverse();
-      const itemChart = echarts.init(itemEl);
-      itemChart.setOption({
-        animationDuration: 350,
-        color: ['#1769aa'],
-        tooltip: { trigger: 'axis' },
-        grid: { left: 108, right: 30, top: 22, bottom: 32 },
-        xAxis: { type: 'value', splitLine: { lineStyle: { color: '#edf0f3' } } },
-        yAxis: { type: 'category', data: top.map(row => row.itemId), axisLabel: { color: '#697586', fontSize: 10 }, axisLine: { lineStyle: { color: '#dce2e8' } } },
-        series: [{ name: '链接总曝光', type: 'bar', barMaxWidth: 16, data: top.map(row => row.totalImpressions) }]
-      });
-      const ebayPvRows = rows.filter(row => row.hasTraffic).sort((a, b) => b.ebayViews - a.ebayViews).slice(0, 12).reverse();
-      const ebayPvChart = echarts.init(ebayPvEl);
-      ebayPvChart.setOption({
-        animationDuration: 350,
-        color: ['#4d9b78'],
-        tooltip: { trigger: 'axis' },
-        grid: { left: 108, right: 30, top: 22, bottom: 32 },
-        xAxis: { type: 'value', splitLine: { lineStyle: { color: '#edf0f3' } } },
-        yAxis: { type: 'category', data: ebayPvRows.map(row => row.itemId), axisLabel: { color: '#697586', fontSize: 10 }, axisLine: { lineStyle: { color: '#dce2e8' } } },
-        series: [{ name: 'eBay Page views', type: 'bar', barMaxWidth: 16, data: ebayPvRows.map(row => row.ebayViews) }]
-      });
       const channelChart = echarts.init(channelEl);
       channelChart.setOption({
         animationDuration: 350,
@@ -2417,7 +2442,7 @@
           { name: 'PLP 点击', type: 'line', yAxisIndex: 1, smooth: true, showSymbol: false, data: trendRows.map(row => row.plpClicks) }
         ]
       });
-      charts.push(itemChart, ebayPvChart, channelChart, trendChart);
+      charts.push(channelChart, trendChart);
     }
 
     // KPI 概览（2026-11-26）：本板块（PLG＋PLP 链接行，已随日期/活动/机型筛选）按自然周聚合成
