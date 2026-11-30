@@ -1380,7 +1380,7 @@
           ${metric('综合 ROAS', fmt((adSales + plpSales) / (adFees + plpFees) || 0, 2), '广告销售额 ÷ 总广告费')}
         </section>
         ${weeklyCompare()}
-        <section class="panel"><div class="panel-head"><h3>Item 曝光 / 点击 排名对照</h3><small>按总曝光降序 ｜ 名次差 = 曝光排名 − 点击排名</small></div>${rankTable(tableRows)}</section>
+        <section class="panel"><div class="panel-head"><h3>Item 曝光 / 点击 排名对照</h3><small>按总曝光降序 ｜ 曝光排名 + 点击数排名</small></div>${rankTable(tableRows)}</section>
         <section class="dashboard-grid">
           <div class="panel"><div class="panel-head"><h3>流量与广告曝光对比</h3><small>统一查看 Traffic、自然、PLG、PLP</small></div><div id="channelChart" class="chart"></div></div>
           <div class="panel"><div class="panel-head"><h3>每日流量与广告互动趋势</h3><small>eBay PV 与广告点击按日对比</small></div><div id="trendChart" class="chart"></div></div>
@@ -1489,9 +1489,8 @@
 
     // Item 曝光 / 点击 排名对照（2026-11-30 用户要求：把「Item 总曝光排名」「Item eBay PV 排名」两张柱状图
     // 换成名次对照表 —— 柱子只能看大小，名次并排才能一眼看出该做什么动作：
-    //   · 点击排名比曝光排名明显靠前（名次差为正）→ 点击率好、曝光不够 → **可以尝试拉曝光**
-    //   · 曝光排名比点击排名明显靠前（名次差为负）→ 曝光有了但点击跟不上 → **优先优化点击率**（主图/标题/价格）
-    // 名次差 = 曝光排名 − 点击排名。只列有 Traffic 且总曝光 > 0 的 Item。
+    // 两列名次都在「全部可排名 Item」（有 Traffic 且总曝光 > 0）里算：曝光排名按总曝光、点击数排名按站内PV。
+    // 2026-11-30 用户反馈第二版：**去掉诊断与名次差列** —— 只要两个名次并排，动作由人判断。
     function rankTable(rows) {
       const list = rows.filter(row => row.hasTraffic && row.totalImpressions > 0);
       if (!list.length) return '<div class="panel empty">当前区间没有可排名的 Item（需要 Traffic 且总曝光 &gt; 0）。</div>';
@@ -1500,21 +1499,12 @@
       const clickRank = new Map([...list].sort((a, b) => b.ebayViews - a.ebayViews).map((row, i) => [row.itemId, i + 1]));
       const SHOW = 50;
       const body = byImp.slice(0, SHOW).map(row => {
-        const ir = impRank.get(row.itemId);
-        const cr = clickRank.get(row.itemId);
-        const d = ir - cr;
-        const advice = d >= 2
-          ? `<span class="badge blue">可拉曝光</span> <small>点击排名比曝光好 ${fmt(d)} 位</small>`
-          : d <= -2
-            ? `<span class="badge amber">优化点击率</span> <small>曝光排名比点击好 ${fmt(-d)} 位</small>`
-            : `<span class="badge">均衡</span> <small>名次差 ${d > 0 ? '+' : ''}${fmt(d)}</small>`;
         const pvCell = `${fmt(row.ebayViews)}${row.pvFix ? ` <span class="badge amber" title="PV 已修正：报告站内PV ${fmt(row.pvFix.reported)} ＜ 自然 ${fmt(row.pvFix.natural)} + PLG点击 ${fmt(row.pvFix.plgClicks)} + PLP点击 ${fmt(row.pvFix.plpClicks)} = ${fmt(row.pvFix.components)}，此处按组件合计显示（+${fmt(row.pvFix.delta)}）">已修正</span>` : ''}`;
-        return `<tr><td>${fmt(ir)}</td><td><a href="${esc(row.link)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(row.itemId)}</a></td><td class="item-title" title="${esc(row.title)}">${esc(row.title)}</td><td>${fmt(row.totalImpressions)}</td><td>${pvCell}</td><td>${fmt(cr)}</td><td>${d > 0 ? '+' : ''}${fmt(d)}</td><td>${pct(row.totalCtr)}</td><td>${pct(row.totalConversion)}</td><td style="white-space:normal;min-width:160px">${advice}</td></tr>`;
+        return `<tr><td><a href="${esc(row.link)}" target="_blank" rel="noopener" style="color:var(--blue);text-decoration:none">${esc(row.itemId)}</a></td><td class="item-title" title="${esc(row.title)}">${esc(row.title)}</td><td>${fmt(impRank.get(row.itemId))}</td><td>${fmt(clickRank.get(row.itemId))}</td><td>${fmt(row.totalImpressions)}</td><td>${pvCell}</td></tr>`;
       }).join('');
-      return `<div class="table-wrap"><table class="sticky-first"><thead><tr><th>曝光排名</th><th>Item ID</th><th>标题</th><th>总曝光</th><th>站内PV（点击）</th><th>点击排名</th><th>名次差</th><th>点击率 CTR</th><th>转化率</th><th>诊断</th></tr></thead><tbody>${body}</tbody></table></div>
-        <p class="snapshot-note" style="margin-top:12px;margin-bottom:0">共 ${fmt(list.length)} 条，按总曝光降序${list.length > SHOW ? `（显示前 ${SHOW}）` : ''}。名次差 = 曝光排名 − 点击排名：<strong>正数</strong>＝点击排名比曝光好 → 可尝试拉曝光；<strong>负数</strong>（≤ −2）＝曝光不少但点击偏弱 → 优先优化点击率。</p>`;
+      return `<div class="table-wrap"><table class="sticky-first"><thead><tr><th>Item ID</th><th>标题</th><th>曝光排名</th><th>点击数排名</th><th>总曝光</th><th>站内PV（点击）</th></tr></thead><tbody>${body}</tbody></table></div>
+        <p class="snapshot-note" style="margin-top:12px;margin-bottom:0">共 ${fmt(list.length)} 条，按总曝光降序${list.length > SHOW ? `（显示前 ${SHOW}）` : ''}。两个名次都在**全部可排名 Item**里算：曝光排名按总曝光，点击数排名按站内PV（eBay Page views）。</p>`;
     }
-
     function itemSummaryTable(rows) {
       if (!rows.length) return `<div class="empty">当前筛选范围没有 Item 数据</div>`;
       const sorted = sortRows(rows, 'summary');
